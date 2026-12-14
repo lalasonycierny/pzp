@@ -26,6 +26,7 @@ Lokálny test bez internetu a bez e-mailu:
 
 import argparse
 import html
+import json
 import os
 import re
 import smtplib
@@ -44,7 +45,7 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Bratislava")
 
-RECIPIENTS = ["woletzd@gmail.com", "dusan.woletz@orange.com"]
+RECIPIENTS = [r.strip() for r in os.environ.get("PZP_RECIPIENTS", "").split(",") if r.strip()]
 
 PZP_PAGE_URL = "https://www.skp.sk/vyhladat-poistovatela-vozidla-a-overit-platnost-pzp/"
 
@@ -54,21 +55,12 @@ PAGE_URL = "https://lalasonycierny.github.io/pzp/"
 OUTPUT_DIR = "site"      # sem sa zapíše index.html (publikuje sa na GitHub Pages)
 DEBUG_DIR = "debug"      # screenshoty pri chybe overenia
 
-# (EČV, značka/model, farba)
-VEHICLES = [
-    ("BA037GU", "RENAULT CLIO THALIA", "Modrá"),
-    ("WWWWWWW", "OPEL AGILA 1.2/16V", "Zelená metalíza svetlá"),
-    ("BA156AY", "HONDA SCV100", "Čierna metalíza"),
-    ("III11II", "LAND ROVER Freelander 2", "Čierna metalíza"),
-    ("OOO0O00", "SUZUKI SWIFT", "Žltá metalíza"),
-    ("BA094AS", "TOMOS FLEXER", "Šedá metalíza"),
-    ("BL043YM", "AGADOS NP 26 (prívesný vozík)", "Šedá"),
-    ("BT732FP", "HONDA NSC110MPD", "Šedá"),
-    ("IIIII1I", "BMW R 1250 GS Adventure", "Modrá metalíza"),
-    ("II1IIII", "HONDA C125A", "Šedá"),
-    ("II1III1", "HONDA Z125MA", "Žltá"),
-    ("BT651DZ", "HONDA ADV750", "Žltá"),
-]
+# (EČV, značka/model, farba) - zo secretu PZP_VEHICLES_JSON:
+# [["ECV","model","farba"], ...]
+try:
+    VEHICLES = [tuple(v) for v in json.loads(os.environ.get("PZP_VEHICLES_JSON", "[]"))]
+except (ValueError, TypeError):
+    VEHICLES = []
 
 VALID = "valid"
 INVALID = "invalid"
