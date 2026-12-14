@@ -382,7 +382,7 @@ def build_markdown(results, day):
 # ----------------------------------------------------------------------------
 
 def send_via_ntfy(results, day, topic):
-    """Pošle upozornenie cez ntfy.sh; ntfy ho doručí e-mailom každému príjemcovi."""
+    """Pošle push upozornenie cez ntfy.sh na topic (ntfy anonymný e-mail už nedovoľuje)."""
     bad = [r for r in results if r["status"] == INVALID]
     unknown = [r for r in results if r["status"] == UNKNOWN]
     title = f"PZP {day}: {len(bad)}x neplatne, {len(unknown)}x neoverene"
@@ -401,26 +401,20 @@ def send_via_ntfy(results, day, topic):
             "čísla, - a _ (1 až 64 znakov), bez medzier"
         )
 
-    errors = []
-    for rcpt in RECIPIENTS:
-        req = urllib.request.Request(
-            f"https://ntfy.sh/{topic}",
-            data=body.encode("utf-8"),
-            method="POST",
-            headers={"Title": title, "Email": rcpt, "Tags": "warning", "Click": PAGE_URL},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                if resp.status >= 300:
-                    raise RuntimeError(f"ntfy.sh vrátilo kód {resp.status}")
-            print(f"ntfy.sh: e-mail pre {rcpt} zadaný na odoslanie")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:300]
-            errors.append(f"{rcpt}: HTTP {exc.code} {detail}")
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{rcpt}: {type(exc).__name__}: {exc}")
-    if errors:
-        raise RuntimeError("ntfy.sh zlyhalo: " + " | ".join(errors))
+    req = urllib.request.Request(
+        f"https://ntfy.sh/{topic}",
+        data=body.encode("utf-8"),
+        method="POST",
+        headers={"Title": title, "Tags": "warning", "Click": PAGE_URL, "Priority": "high"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            if resp.status >= 300:
+                raise RuntimeError(f"ntfy.sh vrátilo kód {resp.status}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError(f"ntfy.sh HTTP {exc.code} {detail}") from exc
+    print("ntfy.sh: push upozornenie odoslané na topic")
 
 
 def send_email(results, day):
