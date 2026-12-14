@@ -10,9 +10,13 @@ permissions:
   pages: write
   id-token: write
 
+concurrency:
+  group:  pzp-main
+  cancel-in-progress:  false
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes:  20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
