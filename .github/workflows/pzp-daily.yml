@@ -38,6 +38,8 @@ jobs:
       - name: Check PZP
         env:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          PZP_RECIPIENTS: ${{ secrets.PZP_RECIPIENTS }}
+          PZP_VEHICLES_JSON: ${{ secrets.PZP_VEHICLES_JSON }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
