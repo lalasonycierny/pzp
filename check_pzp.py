@@ -9,7 +9,12 @@ Denná kontrola platnosti PZP pre zoznam vozidiel (SKP).
 - Ak je aspoň jedno vozidlo bez platného PZP (alebo sa nedá overiť),
   odošle e-mail na nastavených príjemcov.
 
-V GitHub Secrets sú potrebné iba:
+V GitHub Secrets sú povinné:
+    PZP_VEHICLES_JSON  JSON zoznam vozidiel [[EČV, model, farba], ...]
+    PZP_RECIPIENTS     e-mailové adresy príjemcov oddelené čiarkou
+Ak niektorý z nich chýba alebo je neplatný, normálny beh skončí chybou
+(výnimkou je --demo, ktoré funguje aj bez secretov).
+Na odosielanie upozornení ďalej:
     SMTP_USER        e-mailová adresa odosielateľa
     SMTP_PASSWORD    heslo aplikácie (Gmail App Password)
 Voliteľne: SMTP_HOST (predvolené smtp.gmail.com), SMTP_PORT (predvolené 465;
@@ -45,8 +50,6 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Bratislava")
 
-RECIPIENTS = [r.strip() for r in os.environ.get("PZP_RECIPIENTS", "").split(",") if r.strip()]
-
 PZP_PAGE_URL = "https://www.skp.sk/vyhladat-poistovatela-vozidla-a-overit-platnost-pzp/"
 
 # Adresa, na ktorej bude verejne dostupný index.html (GitHub Pages)
@@ -55,12 +58,69 @@ PAGE_URL = "https://lalasonycierny.github.io/pzp/"
 OUTPUT_DIR = "site"      # sem sa zapíše index.html (publikuje sa na GitHub Pages)
 DEBUG_DIR = "debug"      # screenshoty pri chybe overenia
 
-# (EČV, značka/model, farba) - zo secretu PZP_VEHICLES_JSON:
-# [["ECV","model","farba"], ...]
-try:
-    VEHICLES = [tuple(v) for v in json.loads(os.environ.get("PZP_VEHICLES_JSON", "[]"))]
-except (ValueError, TypeError):
-    VEHICLES = []
+# Jednoduchá kontrola tvaru e-mailovej adresy (nie úplná validácia podľa RFC)
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _parse_recipients(raw):
+    """Rozparsuje PZP_RECIPIENTS. Vracia (príjemcovia, zoznam chýb).
+
+    Chybové hlášky zámerne neobsahujú žiadne hodnoty zo secretu.
+    """
+    recipients = [r.strip() for r in (raw or "").split(",") if r.strip()]
+    if not recipients:
+        return [], ["chýba alebo je prázdny secret PZP_RECIPIENTS"]
+    errors = []
+    valid = []
+    for i, recipient in enumerate(recipients, start=1):
+        if EMAIL_RE.match(recipient):
+            valid.append(recipient)
+        else:
+            errors.append(f"PZP_RECIPIENTS: položka č. {i} nevyzerá ako e-mailová adresa")
+    return valid, errors
+
+
+def _parse_vehicles(raw):
+    """Rozparsuje PZP_VEHICLES_JSON. Vracia (vozidlá, zoznam chýb).
+
+    Očakávaný tvar: [["ECV", "model", "farba"], ...] - každá položka je
+    zoznam troch reťazcov a EČV nesmie byť prázdne. Chybové hlášky zámerne
+    neobsahujú žiadne hodnoty zo secretu.
+    """
+    if not (raw or "").strip():
+        return [], ["chýba alebo je prázdny secret PZP_VEHICLES_JSON"]
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return [], ["secret PZP_VEHICLES_JSON nie je platný JSON"]
+    if not isinstance(data, list):
+        return [], ["secret PZP_VEHICLES_JSON musí byť JSON zoznam vozidiel"]
+    if not data:
+        return [], ["secret PZP_VEHICLES_JSON je prázdny zoznam vozidiel"]
+    errors = []
+    vehicles = []
+    for i, item in enumerate(data, start=1):
+        if (
+            not isinstance(item, list)
+            or len(item) != 3
+            or not all(isinstance(part, str) for part in item)
+            or not item[0].strip()
+        ):
+            errors.append(
+                f"PZP_VEHICLES_JSON: položka č. {i} musí byť zoznam "
+                "[EČV, model, farba] z reťazcov s neprázdnym EČV"
+            )
+            continue
+        vehicles.append(tuple(part.strip() for part in item))
+    return vehicles, errors
+
+
+# Konfigurácia zo secretov. Parsovanie pri importe nikdy nepadá, aby --demo
+# fungovalo aj bez secretov; chyby sa zbierajú do CONFIG_ERRORS a normálny
+# beh na ne v main() tvrdo skončí (sys.exit(1)).
+RECIPIENTS, _recipient_errors = _parse_recipients(os.environ.get("PZP_RECIPIENTS", ""))
+VEHICLES, _vehicle_errors = _parse_vehicles(os.environ.get("PZP_VEHICLES_JSON", ""))
+CONFIG_ERRORS = _vehicle_errors + _recipient_errors
 
 VALID = "valid"
 INVALID = "invalid"
@@ -382,7 +442,13 @@ def build_markdown(results, day):
 # ----------------------------------------------------------------------------
 
 def send_via_ntfy(results, day, topic):
-    """Pošle push upozornenie cez ntfy.sh na topic (ntfy anonymný e-mail už nedovoľuje)."""
+    """Pošle push upozornenie cez ntfy.sh na topic (ntfy anonymný e-mail už nedovoľuje).
+
+    Vracia True pri úspechu. Pri chybe (neplatný topic, HTTP chyba,
+    URLError/timeout) chybu jasne zaloguje na stderr a vráti False namiesto
+    výnimky, aby nezhodila celý beh - report je v tom čase už vygenerovaný.
+    """
+
     bad = [r for r in results if r["status"] == INVALID]
     unknown = [r for r in results if r["status"] == UNKNOWN]
     title = f"PZP {day}: {len(bad)}x neplatne, {len(unknown)}x neoverene"
@@ -396,10 +462,12 @@ def send_via_ntfy(results, day, topic):
     body = "\n".join(lines)[:3500]
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
-        raise RuntimeError(
-            "NTFY_TOPIC má neplatný tvar: povolené sú iba písmená bez diakritiky, "
-            "čísla, - a _ (1 až 64 znakov), bez medzier"
+        print(
+            "CHYBA ntfy: NTFY_TOPIC má neplatný tvar: povolené sú iba písmená "
+            "bez diakritiky, čísla, - a _ (1 až 64 znakov), bez medzier",
+            file=sys.stderr,
         )
+        return False
 
     req = urllib.request.Request(
         f"https://ntfy.sh/{topic}",
@@ -410,11 +478,16 @@ def send_via_ntfy(results, day, topic):
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             if resp.status >= 300:
-                raise RuntimeError(f"ntfy.sh vrátilo kód {resp.status}")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"ntfy.sh HTTP {exc.code} {detail}") from exc
+                print(f"CHYBA ntfy: ntfy.sh vrátilo kód {resp.status}", file=sys.stderr)
+                return False
+    except urllib.error.HTTPError as exc:  # podtrieda URLError, musí byť prvá
+        print(f"CHYBA ntfy: ntfy.sh HTTP {exc.code}", file=sys.stderr)
+        return False
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"CHYBA ntfy: odoslanie zlyhalo ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return False
     print("ntfy.sh: push upozornenie odoslané na topic")
+    return True
 
 
 def send_email(results, day):
@@ -425,8 +498,7 @@ def send_email(results, day):
     if not user or not password:
         topic = os.environ.get("NTFY_TOPIC", "").strip()
         if topic:
-            send_via_ntfy(results, day, topic)
-            return
+            return send_via_ntfy(results, day, topic)
         raise RuntimeError("Chýba SMTP_USER/SMTP_PASSWORD aj NTFY_TOPIC")
     # Adresa odosielateľa; ak SMTP_FROM chýba, použije sa SMTP_USER
     sender = os.environ.get("SMTP_FROM", "").strip() or user
@@ -482,7 +554,8 @@ def send_email(results, day):
     with server:
         server.login(user, password)
         server.sendmail(sender, RECIPIENTS, msg.as_string())
-    print(f"E-mail odoslaný na: {', '.join(RECIPIENTS)}")
+    print(f"E-mail odoslaný ({len(RECIPIENTS)} príjemcov)")
+    return True
 
 
 # ----------------------------------------------------------------------------
@@ -497,6 +570,18 @@ def main():
         help="Nevolá SKP ani neposiela e-mail, iba vygeneruje ukážkový report.",
     )
     args = parser.parse_args()
+
+    if CONFIG_ERRORS:
+        for error in CONFIG_ERRORS:
+            print(f"CHYBA KONFIGURÁCIE: {error}", file=sys.stderr)
+        if not args.demo:
+            print(
+                "Nastavte platné GitHub Secrets PZP_VEHICLES_JSON a "
+                "PZP_RECIPIENTS; bez nich kontrola PZP neprebehne.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print("Demo režim: pokračujem aj napriek chybám konfigurácie.", file=sys.stderr)
 
     now = datetime.now(TZ)
     today = now.date()
@@ -537,9 +622,12 @@ def main():
         return 1
 
     try:
-        send_email(results, day)
+        sent = send_email(results, day)
     except Exception as exc:  # noqa: BLE001
         print(f"CHYBA pri odosielaní e-mailu: {exc}", file=sys.stderr)
+        return 2
+    if not sent:
+        # Chyba už bola zalogovaná v send_via_ntfy; report je vygenerovaný.
         return 2
     return 1  # job v GitHube sa označí ako červený
 
