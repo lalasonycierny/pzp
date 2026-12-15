@@ -29,6 +29,12 @@ jobs:
 
       - name: Prepare folders
         run: mkdir -p site debug
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-pzp-playwright
+          restore-keys: |
+            ${{ runner.os }}-pip-pzp-
 
       - name: Install dependencies
         run: |
