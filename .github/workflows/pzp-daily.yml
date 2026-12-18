@@ -17,9 +17,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes:  20
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      site_uploaded: ${{ steps.upload_site.outcome }}
+      # environment is set on the deploy job below
     steps:
       - uses: actions/checkout@v4
 
@@ -62,15 +62,28 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload site
-        if: always()
+        id: upload_site
+        if: always() && hashFiles('site/index.html') != ''
         uses: actions/upload-pages-artifact@v3
         with:
           name: github-pages
           path: site
 
+    deploy:
+      needs: check
+      if: always() && needs.check.outputs.site_uploaded == 'success'
+      runs-on: ubuntu-latest
+      permissions:
+        pages: write
+        id-token: write
+      environment:
+        name: github-pages
+        url: ${{ steps.deployment.outputs.page_url }}
+      steps:
+
       - name: Deploy to GitHub Pages
         id: deployment
-        if: always()
+        
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages
