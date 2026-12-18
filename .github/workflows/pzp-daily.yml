@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes:  20
     outputs:
-      site_uploaded: ${{ steps.upload_site.outcome }}
-      # environment is set on the deploy job below
+      site_uploaded: "${{ steps.upload_site.outcome }}"
+      #
     steps:
       - uses: actions/checkout@v4
 
